@@ -126,6 +126,39 @@ function checkSegmentsCoherence(outboundOptions, inboundSelection) {
     return coherentOptions;
 }
 
+// --- CONNECTION ROUTE FUNCTIONS ---
+function buildConnectionStack(alternateRouting, absoluteOrigin, absoluteDestination, date) {
+    const connectionStack = [];
+    
+    // Initial segment
+    if (alternateRouting.length !== 0) {
+        connectionStack.push({ origin: absoluteOrigin, destination: alternateRouting[0], date});
+    }
+    // Intermediate segments
+    if (alternateRouting.length > 1) {
+        alternateRouting.forEach((routing, index) => {
+            const flightSegment = {
+                origin: routing,
+                destination: alternateRouting[index+1] ? alternateRouting[index+1] : absoluteDestination,
+                date
+            }
+            connectionStack.push(flightSegment);
+        })
+    }
+    // Final segment
+    if (alternateRouting.length === 1) {
+        connectionStack.push({ origin: alternateRouting[alternateRouting.length-1], destination: absoluteDestination, date} );
+    }
+    
+    return connectionStack;
+}
+
+async function getConnectionFlights(schedule, segment) {
+    const possibleConnections = await calculateAvailability(schedule, segment);
+    console.log(possibleConnections)
+    return possibleConnections;
+}
+
 // --- MASTER FUNCTION ---
 
 async function calculateAvailability(schedule, departureObj, returnObj = null, prevOutput = null) {
@@ -145,20 +178,35 @@ async function calculateAvailability(schedule, departureObj, returnObj = null, p
             availabilityDetails = determineVessels([...availabilityDetails], routeInfo.vessels);
             availabilityDetails = determineOperators([...availabilityDetails], routeInfo.shared_operation);
         }
-        if (routeInfo.intermediate_ports) {
+        /* if (routeInfo.intermediate_ports) {
+            console.log(routeInfo.intermediate_ports);
             const alternateRoutings = determineAlternateRoutings(routeInfo.intermediate_ports);
             console.log(alternateRoutings);
-        }
+        } */
     }
 
-    if (!routeInfo.direct_flight) {
+    if (!routeInfo.direct_flight && !routeInfo.intermediate_ports) {
         return null
     }
     else if (!routeInfo.direct_flight && routeInfo.intermediate_ports) {
         // No direct flight --> Search for indirect routings
         const alternateRoutings = determineAlternateRoutings(routeInfo.intermediate_ports);
-        console.log(alternateRoutings);
+        
         // Recursive availability calculation via intermediate ports
+        if (alternateRoutings) {
+            const connectionsPaths = alternateRoutings.map((routing) => {
+                return buildConnectionStack(routing, origin, destination, date);
+            })
+            const possibleConnections = connectionsPaths.map((path) => {
+                return path.map((segment) => {
+                    getConnectionFlights(schedule, segment)
+                        .then((data) => console.log(data));
+                })
+            })
+            console.log(possibleConnections)
+        }
+        
+        return "connections";
     } else {
         buildAvailabilityDetails();
     }

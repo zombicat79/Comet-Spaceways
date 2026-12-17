@@ -33,6 +33,7 @@ function Tickets({ flightSchedule }) {
             calculateAvailability(flightSchedule.data, departureObj, returnObj)
             .then((calcResult1) => {
                 if (calcResult1?.returns === "pending") return calculateAvailability(flightSchedule.data, returnObj, null, calcResult1);
+                console.log(calcResult1)
                 return calcResult1;
             })
             .then((calcResult2) => setFlights(calcResult2))
