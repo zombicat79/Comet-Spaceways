@@ -1,5 +1,5 @@
 import Cookies from "js-cookie";
-import { getTime, getYear, getMonth, getDate, getDay, getHours, getMinutes, addSeconds, parse } from "date-fns";
+import { getTime, getYear, getMonth, getDate, getDay, getHours, getMinutes, addMonths, addDays, addHours, addMinutes, addSeconds, parse } from "date-fns";
 
 import { formatTimeUnits, getTimeSummaryFromSeconds, pickFromNumberRange, pickRandomFromArray, pickUniquesFromArray } from "./utils";
 import { readFlightCookies, writeFlightCookies } from "./cookie-checker";
@@ -127,12 +127,12 @@ function checkSegmentsCoherence(outboundOptions, inboundSelection) {
 }
 
 // --- CONNECTION ROUTE FUNCTIONS ---
-function buildConnectionStack(alternateRouting, absoluteOrigin, absoluteDestination, date) {
-    const connectionStack = [];
+function buildConnectionPath(alternateRouting, absoluteOrigin, absoluteDestination, date) {
+    const connectionPath = [];
     
     // Initial segment
     if (alternateRouting.length !== 0) {
-        connectionStack.push({ origin: absoluteOrigin, destination: alternateRouting[0], date});
+        connectionPath.push({ origin: absoluteOrigin, destination: alternateRouting[0], date});
     }
     // Intermediate segments
     if (alternateRouting.length > 1) {
@@ -142,26 +142,79 @@ function buildConnectionStack(alternateRouting, absoluteOrigin, absoluteDestinat
                 destination: alternateRouting[index+1] ? alternateRouting[index+1] : absoluteDestination,
                 date
             }
-            connectionStack.push(flightSegment);
+            connectionPath.push(flightSegment);
         })
     }
     // Final segment
     if (alternateRouting.length === 1) {
-        connectionStack.push({ origin: alternateRouting[alternateRouting.length-1], destination: absoluteDestination, date} );
+        connectionPath.push({ origin: alternateRouting[alternateRouting.length-1], destination: absoluteDestination, date} );
     }
     
-    return connectionStack;
+    return connectionPath;
 }
 
-async function getConnectionFlights(schedule, segment) {
-    const possibleConnections = await calculateAvailability(schedule, segment);
-    console.log(possibleConnections)
-    return possibleConnections;
+async function threadSegment(schedule, segment, nextSegment = null) {
+    const segmentDepartureAvailability = await getIntermediateFlights(schedule, segment);
+    if (!segmentDepartureAvailability) {
+        console.log('truncated')
+        return 'truncated';
+    }
+
+    const segmentChoice = pickRandomFromArray(segmentDepartureAvailability);
+    console.log(segmentChoice)
+    
+    let nextSegmentAvailability;
+    if (nextSegment) {
+        const segmentChoiceArrival = (() => {
+            let timeCalc;
+            timeCalc = addMonths(segment.date, segmentChoice.duration.months);
+            timeCalc = addDays(timeCalc, segmentChoice.duration.days);
+            timeCalc = addHours(timeCalc, segmentChoice.duration.hours);
+            timeCalc = addMinutes(timeCalc, segmentChoice.duration.minutes);
+            return timeCalc;
+        })();
+
+        nextSegmentAvailability = await getIntermediateFlights(schedule, {...nextSegment, date: segmentChoiceArrival});
+        if (!nextSegmentAvailability) {
+            console.log('truncated')
+            return 'truncated';
+        }
+    }
+    const nextSegmentChoice = pickRandomFromArray(nextSegmentAvailability);
+
+    console.log(nextSegmentChoice)
+}
+
+async function getIntermediateFlights(schedule, segment) {
+    const { origin, destination, date } = segment;
+    const compactDate = `${date.getDate()}-${date.getMonth()+1}-${date.getFullYear()}`;
+    let intermediateAvailability;
+
+    const dbFlights = await calculateAvailability(schedule, segment, null, null, true);
+    console.log(dbFlights)
+    intermediateAvailability = dbFlights.departures;
+
+    /* const dbFlights = await calculateAvailability(schedule, segment, null, null, true);
+    intermediateAvailability = dbFlights.departures; */
+
+    /* if (!(readFlightCookies(`${origin}-${destination}-${compactDate}`))) {
+        const dbFlights = await calculateAvailability(schedule, segment, null, null, true);
+        intermediateAvailability.push(dbFlights.departures);
+    } else {
+        const inMemoryFlights = JSON.parse(localStorage.getItem(`${origin}-${destination}-${compactDate}`));
+        intermediateAvailability.push(inMemoryFlights);
+    } */
+
+    if (intermediateAvailability) {
+        return intermediateAvailability;
+    } else {
+        return null;
+    }
 }
 
 // --- MASTER FUNCTION ---
 
-async function calculateAvailability(schedule, departureObj, returnObj = null, prevOutput = null) {
+async function calculateAvailability(schedule, departureObj, returnObj = null, prevOutput = null, isConnection = false) {
     const { origin, destination, date } = departureObj;
     const compactDate = `${date.getDate()}-${date.getMonth()+1}-${date.getFullYear()}`;
     const originRoutes = schedule.find(el => el.port === origin);
@@ -188,22 +241,22 @@ async function calculateAvailability(schedule, departureObj, returnObj = null, p
     if (!routeInfo.direct_flight && !routeInfo.intermediate_ports) {
         return null
     }
-    else if (!routeInfo.direct_flight && routeInfo.intermediate_ports) {
+    else if (!routeInfo.direct_flight && routeInfo.intermediate_ports && !isConnection) {
         // No direct flight --> Search for indirect routings
         const alternateRoutings = determineAlternateRoutings(routeInfo.intermediate_ports);
         
         // Recursive availability calculation via intermediate ports
         if (alternateRoutings) {
             const connectionsPaths = alternateRoutings.map((routing) => {
-                return buildConnectionStack(routing, origin, destination, date);
+                return buildConnectionPath(routing, origin, destination, date);
             })
-            const possibleConnections = connectionsPaths.map((path) => {
-                return path.map((segment) => {
-                    getConnectionFlights(schedule, segment)
-                        .then((data) => console.log(data));
+            console.log(connectionsPaths)
+            connectionsPaths.forEach((path) => {
+                path.forEach((segment, index) => {
+                    const nextSegment = path[index+1];
+                    nextSegment ? threadSegment(schedule, segment, nextSegment) : threadSegment(schedule, segment);
                 })
             })
-            console.log(possibleConnections)
         }
         
         return "connections";
