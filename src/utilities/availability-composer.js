@@ -153,14 +153,13 @@ function buildConnectionPath(alternateRouting, absoluteOrigin, absoluteDestinati
     return connectionPath;
 }
 
-async function threadSegment(schedule, segment, nextSegment = null) {
+async function threadSegment(schedule, segment, step, flightChaining, nextSegment = null) {
     const segmentDepartureAvailability = await getIntermediateFlights(schedule, segment);
-    if (!segmentDepartureAvailability) {
+    const segmentChoice = segmentDepartureAvailability ? pickRandomFromArray(segmentDepartureAvailability) : null;
+    if (!segmentChoice) {
         console.log('truncated')
         return 'truncated';
     }
-
-    const segmentChoice = pickRandomFromArray(segmentDepartureAvailability);
     console.log(segmentChoice)
     
     let nextSegmentAvailability;
@@ -175,14 +174,19 @@ async function threadSegment(schedule, segment, nextSegment = null) {
         })();
 
         nextSegmentAvailability = await getIntermediateFlights(schedule, {...nextSegment, date: segmentChoiceArrival});
-        if (!nextSegmentAvailability) {
-            console.log('truncated')
-            return 'truncated';
-        }
     }
-    const nextSegmentChoice = pickRandomFromArray(nextSegmentAvailability);
-
+    const nextSegmentChoice = nextSegmentAvailability ? pickRandomFromArray(nextSegmentAvailability) : null;
+    if (!nextSegmentChoice) {
+        console.log('truncated')
+        return 'truncated';
+    }
     console.log(nextSegmentChoice)
+
+    if (step === 0) {
+        return { ...flightChaining, [`step${step}`]: segmentChoice, [`step${step+1}`]: nextSegmentChoice };
+    } else {
+        return { ...flightChaining, [`step${step+1}`]: nextSegmentChoice };
+    }
 }
 
 async function getIntermediateFlights(schedule, segment) {
@@ -191,7 +195,6 @@ async function getIntermediateFlights(schedule, segment) {
     let intermediateAvailability;
 
     const dbFlights = await calculateAvailability(schedule, segment, null, null, true);
-    console.log(dbFlights)
     intermediateAvailability = dbFlights.departures;
 
     /* const dbFlights = await calculateAvailability(schedule, segment, null, null, true);
@@ -220,13 +223,20 @@ async function calculateAvailability(schedule, departureObj, returnObj = null, p
     const originRoutes = schedule.find(el => el.port === origin);
     const routeInfo = originRoutes.flight_schedule.find(el => el.destination_port === destination);
 
-    let availabilityDetails = [];
+    let availabilityDetails = null;
 
     function buildAvailabilityDetails() {
-        availabilityDetails = getFlightsPerDate(routeInfo, date);
+        let lookupDate = date;
+        while (!availabilityDetails && (lookupDate < addDays(date, 7))) {
+            availabilityDetails = getFlightsPerDate(routeInfo, lookupDate);
+            if (!availabilityDetails) {
+                lookupDate = addDays(lookupDate, 1);
+            }
+        }
+
         if (availabilityDetails) {
-            availabilityDetails = addCommonData([...availabilityDetails], origin, destination, date);
-            availabilityDetails = calculateFlightDurations([...availabilityDetails], routeInfo.duration, date);
+            availabilityDetails = addCommonData([...availabilityDetails], origin, destination, lookupDate);
+            availabilityDetails = calculateFlightDurations([...availabilityDetails], routeInfo.duration, lookupDate);
             availabilityDetails = calculateFlightPrices([...availabilityDetails], routeInfo.price);
             availabilityDetails = determineVessels([...availabilityDetails], routeInfo.vessels);
             availabilityDetails = determineOperators([...availabilityDetails], routeInfo.shared_operation);
@@ -238,10 +248,7 @@ async function calculateAvailability(schedule, departureObj, returnObj = null, p
         } */
     }
 
-    if (!routeInfo.direct_flight && !routeInfo.intermediate_ports) {
-        return null
-    }
-    else if (!routeInfo.direct_flight && routeInfo.intermediate_ports && !isConnection) {
+    function buildConnectionAvailabilityDetails() {
         // No direct flight --> Search for indirect routings
         const alternateRoutings = determineAlternateRoutings(routeInfo.intermediate_ports);
         
@@ -252,13 +259,31 @@ async function calculateAvailability(schedule, departureObj, returnObj = null, p
             })
             console.log(connectionsPaths)
             connectionsPaths.forEach((path) => {
+                let flightChaining = {};
                 path.forEach((segment, index) => {
                     const nextSegment = path[index+1];
-                    nextSegment ? threadSegment(schedule, segment, nextSegment) : threadSegment(schedule, segment);
-                })
+                    if (nextSegment) {
+                        (async () => {
+                            const threadingResult = await threadSegment(schedule, segment, index, {...flightChaining}, nextSegment);
+                            flightChaining = threadingResult === 'truncated' ? flightChaining : threadingResult;
+                            console.log(flightChaining)
+                        })()
+                    } else {
+                        (async () => {
+                            const threadingResult = await threadSegment(schedule, segment, index, {...flightChaining});
+                            flightChaining = threadingResult === 'truncated' ? flightChaining : threadingResult;
+                        })()
+                    }
+                });
             })
         }
-        
+    }
+
+    if (!routeInfo.direct_flight && !routeInfo.intermediate_ports) {
+        return null
+    }
+    else if (!routeInfo.direct_flight && routeInfo.intermediate_ports && !isConnection) {
+        buildConnectionAvailabilityDetails();
         return "connections";
     } else {
         buildAvailabilityDetails();
