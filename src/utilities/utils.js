@@ -125,6 +125,14 @@ function displayDurationInfo(timeInfo) {
     return `${timeInfo.minutes} minute(s)`;
 }
 
+function convertDateString(dateString, timeString) {
+    const dateParts = dateString.split("/");
+    const timeParts = timeString.split(":");
+    const [day, month, year] = dateParts;
+    const [hour, minute] = timeParts;
+    return new Date(year, month-1, day, hour, minute);
+}
+
 function pickFromNumberRange(min, max) {
     min = Math.ceil(min);
     max = Math.floor(max);
@@ -209,7 +217,8 @@ function pruneString(string, pruneChars) {
 
 export { 
     minimizeDestinations, 
-    maximizeDestinations, 
+    maximizeDestinations,
+    convertDateString,
     formatTimeUnits,
     getTimeSummaryFromSeconds,
     displayDurationInfo, 

@@ -1,12 +1,12 @@
 import Cookies from "js-cookie";
 import { getTime, getYear, getMonth, getDate, getDay, getHours, getMinutes, addMonths, addDays, addHours, addMinutes, addSeconds, parse } from "date-fns";
 
-import { formatTimeUnits, getTimeSummaryFromSeconds, pickFromNumberRange, pickRandomFromArray, pickUniquesFromArray } from "./utils";
+import { convertDateString, formatTimeUnits, getTimeSummaryFromSeconds, pickFromNumberRange, pickRandomFromArray, pickUniquesFromArray } from "./utils";
 import { readFlightCookies, writeFlightCookies } from "./cookie-checker";
 
 // --- AUXILIARY FUNCTIONS ---
 
-function getFlightsPerDate(routeInfo, date) {
+function getFlightsPerDate(routeInfo, date, hourFilter = false) {
     const { daily, weekly, monthly } = routeInfo.frequency;
 
     // Determine if there is flight availability for the selected departure month
@@ -29,7 +29,17 @@ function getFlightsPerDate(routeInfo, date) {
     const flightOccurrences = pickRandomFromArray(potentialFlightOccurrences);
     
     // Randomly pick the exact selection of available flights
-    const flights = pickUniquesFromArray(routeInfo.flight_profiles, flightOccurrences)
+    const flights = pickUniquesFromArray(routeInfo.flight_profiles, flightOccurrences);
+    /* let flights;
+    if (hourFilter) {
+        flights = pickUniquesFromArray(routeInfo.flight_profiles, flightOccurrences).filter((flight) => {
+            //, flight.departure_time.split(":")[0], flight.departure_time.split(":")[1]
+            //new Date(date.getYear(), date.getMonth(), date.getDay())
+            return new Date(date.getFullYear(), date.getMonth()+1, date.getDay(), Number(flight.departure_time.split(":")[0]), Number(flight.departure_time.split(":")[1])) > date;
+        })
+    } else {
+        const flights = pickUniquesFromArray(routeInfo.flight_profiles, flightOccurrences);
+    } */
 
     // Return the selection ordered from earlier departure to later departure
     return flights.sort((a, b) => {
@@ -154,65 +164,40 @@ function buildConnectionPath(alternateRouting, absoluteOrigin, absoluteDestinati
 }
 
 async function threadSegment(schedule, segment, step, flightChaining, nextSegment = null) {
-    const segmentDepartureAvailability = await getIntermediateFlights(schedule, segment);
-    const segmentChoice = segmentDepartureAvailability ? pickRandomFromArray(segmentDepartureAvailability) : null;
+    const segmentAvailability = await calculateAvailability(schedule, segment, null, null, true);
+    const segmentChoice = segmentAvailability.departures ? pickRandomFromArray(segmentAvailability.departures) : null;
     if (!segmentChoice) {
-        console.log('truncated')
+        console.log('truncated');
         return 'truncated';
     }
-    console.log(segmentChoice)
     
-    let nextSegmentAvailability;
-    if (nextSegment) {
-        const segmentChoiceArrival = (() => {
-            let timeCalc;
-            timeCalc = addMonths(segment.date, segmentChoice.duration.months);
-            timeCalc = addDays(timeCalc, segmentChoice.duration.days);
-            timeCalc = addHours(timeCalc, segmentChoice.duration.hours);
-            timeCalc = addMinutes(timeCalc, segmentChoice.duration.minutes);
-            return timeCalc;
-        })();
+    const segmentChoiceArrival = (securityMargin = false) => {
+        let timeCalc = addMonths(segment.date, segmentChoice.duration.months);
+        timeCalc = securityMargin ? addDays(timeCalc, segmentChoice.duration.days+1): addDays(timeCalc, segmentChoice.duration.days);
+        timeCalc = addHours(timeCalc, segmentChoice.duration.hours);
+        timeCalc = addMinutes(timeCalc, segmentChoice.duration.minutes);
+        return timeCalc;
+    };
 
-        nextSegmentAvailability = await getIntermediateFlights(schedule, {...nextSegment, date: segmentChoiceArrival});
+    //console.log(timeCalc = timeCalc.getHours() < nextSegment.date.getHours() ? segmentChoiceArrival(true) : timeCalc);
+
+    let nextSegmentAvailability = await calculateAvailability(schedule, {...nextSegment, date: segmentChoiceArrival()}, null, null, true);
+    let nextSegmentChoice = nextSegmentAvailability.departures ? pickRandomFromArray(nextSegmentAvailability.departures) : null;
+    let attempts = 10;
+    while ((segmentChoiceArrival() > convertDateString(nextSegmentChoice.departure_date, nextSegmentChoice.departure_time)) && attempts > 0) {
+        nextSegmentAvailability = await calculateAvailability(schedule, {...nextSegment, date: segmentChoiceArrival(true)}, null, null, true);
+        nextSegmentChoice = nextSegmentAvailability.departures ? pickRandomFromArray(nextSegmentAvailability.departures) : null;
+        attempts -= 1
     }
-    const nextSegmentChoice = nextSegmentAvailability ? pickRandomFromArray(nextSegmentAvailability) : null;
     if (!nextSegmentChoice) {
-        console.log('truncated')
+        console.log('truncated');
         return 'truncated';
     }
+    console.log(segmentChoiceArrival())
     console.log(nextSegmentChoice)
+    console.log(segmentChoiceArrival() > convertDateString(nextSegmentChoice.departure_date, nextSegmentChoice.departure_time));
 
-    if (step === 0) {
-        return { ...flightChaining, [`step${step}`]: segmentChoice, [`step${step+1}`]: nextSegmentChoice };
-    } else {
-        return { ...flightChaining, [`step${step+1}`]: nextSegmentChoice };
-    }
-}
-
-async function getIntermediateFlights(schedule, segment) {
-    const { origin, destination, date } = segment;
-    const compactDate = `${date.getDate()}-${date.getMonth()+1}-${date.getFullYear()}`;
-    let intermediateAvailability;
-
-    const dbFlights = await calculateAvailability(schedule, segment, null, null, true);
-    intermediateAvailability = dbFlights.departures;
-
-    /* const dbFlights = await calculateAvailability(schedule, segment, null, null, true);
-    intermediateAvailability = dbFlights.departures; */
-
-    /* if (!(readFlightCookies(`${origin}-${destination}-${compactDate}`))) {
-        const dbFlights = await calculateAvailability(schedule, segment, null, null, true);
-        intermediateAvailability.push(dbFlights.departures);
-    } else {
-        const inMemoryFlights = JSON.parse(localStorage.getItem(`${origin}-${destination}-${compactDate}`));
-        intermediateAvailability.push(inMemoryFlights);
-    } */
-
-    if (intermediateAvailability) {
-        return intermediateAvailability;
-    } else {
-        return null;
-    }
+    return { ...flightChaining, [`step${step}`]: segmentChoice, [`step${step+1}`]: nextSegmentChoice };
 }
 
 // --- MASTER FUNCTION ---
@@ -248,7 +233,7 @@ async function calculateAvailability(schedule, departureObj, returnObj = null, p
         } */
     }
 
-    function buildConnectionAvailabilityDetails() {
+    async function buildConnectionAvailabilityDetails() {
         // No direct flight --> Search for indirect routings
         const alternateRoutings = determineAlternateRoutings(routeInfo.intermediate_ports);
         
@@ -258,28 +243,33 @@ async function calculateAvailability(schedule, departureObj, returnObj = null, p
                 return buildConnectionPath(routing, origin, destination, date);
             })
             console.log(connectionsPaths)
-            connectionsPaths.forEach((path) => {
+
+            // ATTENTION: 'forEach' and 'map' methods do not await Promises. Use standard for loops instead
+            for (const path of connectionsPaths) {
                 let flightChaining = {};
-                path.forEach((segment, index) => {
-                    const nextSegment = path[index+1];
-                    if (nextSegment) {
-                        (async () => {
-                            const threadingResult = await threadSegment(schedule, segment, index, {...flightChaining}, nextSegment);
-                            flightChaining = threadingResult === 'truncated' ? flightChaining : threadingResult;
-                            console.log(flightChaining)
-                        })()
-                    } else {
-                        (async () => {
-                            const threadingResult = await threadSegment(schedule, segment, index, {...flightChaining});
-                            flightChaining = threadingResult === 'truncated' ? flightChaining : threadingResult;
-                        })()
+                for (let i=0; i<path.length; i++) {
+                    // Skip last iteration since there will be no more flight segments to thread
+                    if (i === path.length-1) {
+                        break;
                     }
-                });
-            })
+
+                    const segment = path[i];
+                    const nextSegment = path[i+1];
+                    let threadingResult;
+                    if (flightChaining[`step${i-1}`]) {
+                        const previousArrivalDelta = convertDateString(flightChaining[`step${i-1}`].arrival_date, flightChaining[`step${i-1}`].arrival_time);
+                        threadingResult = await threadSegment(schedule, {...segment, date: previousArrivalDelta}, i, {...flightChaining}, nextSegment);
+                    } else {
+                        threadingResult = await threadSegment(schedule, segment, i, {...flightChaining}, nextSegment);
+                    }
+                    flightChaining = threadingResult === 'truncated' ? flightChaining : {...threadingResult};
+                }
+                console.log(flightChaining)
+            }
         }
     }
 
-    if (!routeInfo.direct_flight && !routeInfo.intermediate_ports) {
+    if (!routeInfo.direct_flight && !routeInfo.intermediate_ports && !isConnection) {
         return null
     }
     else if (!routeInfo.direct_flight && routeInfo.intermediate_ports && !isConnection) {
